@@ -234,8 +234,12 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
   return new Agent({
     connect: ssrfConnect,
     pipelining: 0,
-    keepAliveTimeout: 1,
-    keepAliveMaxTimeout: 1,
+    // 本地补丁（播放卡顿）：原本 keepAliveTimeout: 1 会让每个分片重新握手，
+    // 播放 hls 分片时（每 4 秒一个、动辄数百个）固定开销叠成卡顿。
+    // 允许连接保活一段：仍在连接时由 safeLookup/ssrfConnect 校验 DNS 与私网，
+    // SSRF 逻辑本身未放宽，仅缩短了连接复用窗口的代价。
+    keepAliveTimeout: 30_000,
+    keepAliveMaxTimeout: 120_000,
   });
 }
 
@@ -345,8 +349,10 @@ export function installFetchSSRFProtection(): void {
       return originalFetch(input, init);
     }
 
-    // 在受保护作用域内，如果未提供专属 dispatcher，自动注入安全专用的 Agent
-    const agent = createUpstreamDispatcher({
+    // 在受保护作用域内，如果未提供专属 dispatcher，自动注入安全专用的 Agent。
+    // 本地补丁（播放卡顿）：dispatcher 按 (allowPrivate, 目标 host) 缓存复用，
+    // 不再每个请求新建 + 立即 close——否则连接复用形同虚设，每个分片都要重新握手。
+    const agent = getCachedDispatcher({
       allowPrivate: ctx.allowPrivate,
       url: requestTargetUrl(input),
     });
@@ -357,14 +363,26 @@ export function installFetchSSRFProtection(): void {
         ...(init as object),
         dispatcher: agent,
       });
-      // 收到响应后优雅计划关闭 Agent，避免连接池跨请求保留
-      agent.close().catch(() => {});
       return res as unknown as Response;
     } catch (err) {
-      agent.destroy().catch(() => {});
       throw err;
     }
   };
+
+  // 缓存复用：键 = allowPrivate + 目标 host 授权（ProxyAgent 共享，按 url 判定）
+  const dispatcherCache = new Map<string, Dispatcher>();
+  function getCachedDispatcher(options: { allowPrivate?: boolean; url?: string }): Dispatcher {
+    let key = String(options.allowPrivate ?? false);
+    if (getUpstreamProxyUrl()) {
+      try { key += ':' + (new URL(options.url ?? '').hostname || ''); } catch { key += ':'; }
+    }
+    let d = dispatcherCache.get(key);
+    if (!d) {
+      d = createUpstreamDispatcher(options);
+      dispatcherCache.set(key, d);
+    }
+    return d;
+  }
 }
 
 // 兼容别名

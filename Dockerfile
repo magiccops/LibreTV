@@ -3,7 +3,8 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci --no-audit --no-fund
+# 国内网络构建：走 npmmirror
+RUN npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
 
 COPY . .
 ENV DOCKER_BUILD=1
@@ -25,6 +26,10 @@ RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
+
+# 本地补丁：向 standalone server.js 注入 IP 头处理（真实 TCP 对端地址 -> x-letv-peer）
+COPY patch-server.js /tmp/patch-server.js
+RUN node /tmp/patch-server.js && rm /tmp/patch-server.js
 
 USER nextjs
 

@@ -1,13 +1,17 @@
 import { NextResponse } from 'next/server';
 import { isPasswordConfigured, sessionFromCookieHeader } from './auth';
+import { isTrustedRequest } from './ip-allow';
 
-/** API Route 共享守卫：未配置密码返回 503，未登录返回 401 */
+/** API Route 共享守卫：未配置密码返回 503，未登录返回 401（局域网白名单网段免密） */
 export function guardRequest(req: Request): NextResponse | null {
   if (!isPasswordConfigured()) {
     return NextResponse.json(
       { error: '服务器未设置 PASSWORD 环境变量' },
       { status: 503 }
     );
+  }
+  if (isTrustedRequest(req)) {
+    return null;
   }
   if (!sessionFromCookieHeader(req.headers.get('cookie'))) {
     return NextResponse.json({ error: '未登录' }, { status: 401 });
